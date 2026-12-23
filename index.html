@@ -198,6 +198,20 @@
     .gsku-sku-card.answered-muted { border-left: 5px solid var(--ink-3); }
     .gsku-barcode { font-size: 12px; font-weight: 800; color: var(--ink-3); letter-spacing: 0.03em; }
     .gsku-desc { font-size: 14.5px; font-weight: 800; color: var(--ink); margin: 3px 0 10px; line-height: 1.35; }
+    .gsku-img-strip { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+    .gsku-img-tile {
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+      background: #ffffff; border: 1px solid var(--border); border-radius: 12px;
+      padding: 6px; cursor: pointer; min-width: 86px;
+    }
+    .gsku-img-tile img {
+      width: 76px; height: 76px; object-fit: contain; display: block; border-radius: 6px;
+    }
+    .gsku-img-tag {
+      font-size: 11px; font-weight: 800; padding: 1px 7px; border-radius: 999px;
+      background: var(--accent-bg); color: var(--accent);
+    }
+    .gsku-img-tag.old { background: var(--warn-bg); color: var(--warn); }
     .sec-card {
       width: 100%; text-align: left; padding: 16px;
       background: var(--surface); border: 1.5px solid var(--border);
@@ -379,6 +393,7 @@
       optionByCode: {},
       gskuItems: [],
       gskuOptions: {},
+      gskuImgManifest: {},
       draft: Object.assign(defaultDraft(), loadJson(DRAFT_KEY, {})),
       history: loadJson(HISTORY_KEY, []),
       queue: loadJson(QUEUE_KEY, []),
@@ -518,6 +533,35 @@
     function getGskuOptionsForItem(item) {
       const set = state.gskuOptions[item.optionSet] || state.gskuOptions.STD || [];
       return set;
+    }
+
+    function getGskuProductImages(item) {
+      const out = [];
+      if (item.imageUrl) {
+        String(item.imageUrl).split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean).forEach((u, idx, arr) => {
+          out.push({ src: u, tag: arr.length > 1 ? (idx === 0 ? '新版' : '舊版') : '' });
+        });
+        if (out.length) return out;
+      }
+      const bc = String(item.barcode || '').trim();
+      const arr = state.gskuImgManifest && state.gskuImgManifest[bc];
+      if (Array.isArray(arr) && arr.length) {
+        return arr.map(x => ({ src: `./gsku-imgs/${x.file}`, tag: x.tag || '' }));
+      }
+      return [];
+    }
+
+    async function loadGskuImgManifest() {
+      try {
+        const r = await fetch('./gsku-imgs/manifest.json');
+        if (r.ok) {
+          const data = await r.json();
+          if (data && typeof data === 'object') {
+            state.gskuImgManifest = data;
+            render();
+          }
+        }
+      } catch (e) {}
     }
 
     function getOptionsForItem(item) {
@@ -1642,14 +1686,16 @@
             const curVal = state.draft.gskuAnswers[g._gkey] || '';
             const selOpt = opts.find(o => o.label === curVal);
             const cardCls = selOpt ? ('answered-' + selOpt.status) : '';
+            const pImgs = getGskuProductImages(g);
             return `<div class="gsku-sku-card ${cardCls}" data-gcard="${esc(g._gkey)}">
-              <div style="display:flex;gap:10px;align-items:flex-start;">
-                ${g.imageUrl ? `<img class="ref-thumb" src="${esc(g.imageUrl)}" alt="${esc(g.label)}" data-gsku-img="${esc(g.imageUrl)}" data-gsku-ttl="${esc(g.label)}" onerror="this.style.display='none'" />` : ''}
-                <div style="flex:1;min-width:0;">
-                  <div class="gsku-barcode tabular">#${gIdx + 1} · ${esc(g.barcode)}</div>
-                  <div class="gsku-desc">${esc(g.label)}</div>
-                </div>
-              </div>
+              <div class="gsku-barcode tabular">#${gIdx + 1} · ${esc(g.barcode)}</div>
+              <div class="gsku-desc">${esc(g.label)}</div>
+              ${pImgs.length ? `<div class="gsku-img-strip">
+                ${pImgs.map((pi, pIdx) => `<div class="gsku-img-tile" data-gsku-zoom="${esc(g._gkey)}">
+                  <img src="${esc(pi.src)}" alt="${esc(g.label)}" loading="lazy" onerror="this.parentElement.style.display='none'" />
+                  ${pi.tag ? `<span class="gsku-img-tag ${pi.tag === '舊版' ? 'old' : ''}">${esc(pi.tag)}</span>` : ''}
+                </div>`).join('')}
+              </div>` : ''}
               <div class="choice-list">
                 ${opts.map(o => {
                   const isSel = curVal === o.label;
@@ -1663,8 +1709,20 @@
           }).join('')}
           ${renderPhotoUploaderHtml('GSKU_' + cat.name.replace(/[^a-zA-Z0-9_-]/g, '_'), `GSKU · ${cat.name} 貨架相片`, `請拍攝或上載本類別（${cat.name}）的貨架相片`)}`;
 
-        stage.querySelectorAll('[data-gsku-img]').forEach(im => im.onclick = () => {
-          openSheet('產品參考圖片', `<img src="${esc(im.dataset.gskuImg)}" style="width:100%;border-radius:12px;" /><div style="font-size:13px;font-weight:700;">${esc(im.dataset.gskuTtl)}</div>`);
+        stage.querySelectorAll('[data-gsku-zoom]').forEach(tile => tile.onclick = () => {
+          const g = cat.items.find(x => x._gkey === tile.dataset.gskuZoom);
+          if (!g) return;
+          const pImgs = getGskuProductImages(g);
+          const html = `
+            <div style="font-size:13.5px;font-weight:800;color:var(--ink);">${esc(g.label)}</div>
+            <div style="font-size:12px;color:var(--ink-3);" class="tabular">Barcode: ${esc(g.barcode)}</div>
+            <div style="display:grid;grid-template-columns:${pImgs.length > 1 ? '1fr 1fr' : '1fr'};gap:10px;margin-top:4px;">
+              ${pImgs.map(pi => `<div style="background:var(--subtle);border:1px solid var(--border);border-radius:12px;padding:10px;text-align:center;">
+                ${pi.tag ? `<div style="margin-bottom:6px;"><span class="gsku-img-tag ${pi.tag === '舊版' ? 'old' : ''}" style="font-size:12.5px;padding:3px 10px;">${esc(pi.tag)}</span></div>` : ''}
+                <img src="${esc(pi.src)}" style="width:100%;max-height:280px;object-fit:contain;border-radius:8px;background:#fff;" />
+              </div>`).join('')}
+            </div>`;
+          openSheet('產品參考圖片（可對比新／舊版）', html);
         });
 
         stage.querySelectorAll('[data-gkey]').forEach(b => b.onclick = () => {
@@ -1800,6 +1858,7 @@
     }
 
     // Boot
+    loadGskuImgManifest();
     loadSurveyConfig(false);
   </script>
 </body>
