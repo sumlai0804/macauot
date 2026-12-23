@@ -186,6 +186,26 @@
     .choice-btn.selected.st-warn .choice-radio { border-color: var(--warn); background: var(--warn); }
     .choice-btn.selected.st-fail { border-color: var(--fail); background: var(--fail-bg); color: #7f1d1d; }
     .choice-btn.selected.st-fail .choice-radio { border-color: var(--fail); background: var(--fail); }
+    .choice-btn.selected.st-muted { border-color: var(--ink-2); background: #e2e8f0; color: var(--ink); }
+    .choice-btn.selected.st-muted .choice-radio { border-color: var(--ink-2); background: var(--ink-2); }
+    .gsku-sku-card {
+      background: var(--surface); border: 1.5px solid var(--border);
+      border-radius: 14px; padding: 13px 14px; margin-bottom: 12px;
+    }
+    .gsku-sku-card.answered-pass { border-left: 5px solid var(--pass); }
+    .gsku-sku-card.answered-warn { border-left: 5px solid var(--warn); }
+    .gsku-sku-card.answered-fail { border-left: 5px solid var(--fail); }
+    .gsku-sku-card.answered-muted { border-left: 5px solid var(--ink-3); }
+    .gsku-barcode { font-size: 12px; font-weight: 800; color: var(--ink-3); letter-spacing: 0.03em; }
+    .gsku-desc { font-size: 14.5px; font-weight: 800; color: var(--ink); margin: 3px 0 10px; line-height: 1.35; }
+    .sec-card {
+      width: 100%; text-align: left; padding: 16px;
+      background: var(--surface); border: 1.5px solid var(--border);
+      border-radius: 16px; cursor: pointer; font-family: inherit;
+      display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .sec-card.done { border-color: var(--pass); background: var(--pass-bg); }
 
     /* ---- Product Reference Image ---- */
     .ref-img-box {
@@ -339,10 +359,12 @@
       return {
         screen: 'store',
         visitDate: todayIso(),
+        storeKey: '',
         storeCode: '',
         storeQuery: '',
         osdFilter: 'all',
         answers: {},
+        gskuAnswers: {},
         photos: {},
         auditor: localStorage.getItem(AUDITOR_KEY) || ''
       };
@@ -355,12 +377,15 @@
       items: [],
       options: [],
       optionByCode: {},
+      gskuItems: [],
+      gskuOptions: {},
       draft: Object.assign(defaultDraft(), loadJson(DRAFT_KEY, {})),
       history: loadJson(HISTORY_KEY, []),
       queue: loadJson(QUEUE_KEY, []),
       lastResult: null,
       submitting: false
     };
+    if (!state.draft.gskuAnswers) state.draft.gskuAnswers = {};
 
     let cachedGps = null;
     let lastGpsError = '';
@@ -414,6 +439,8 @@
       state.options = Array.isArray(cfg.options) ? cfg.options : [];
       state.optionByCode = {};
       state.options.forEach(o => { state.optionByCode[Number(o.code)] = o; });
+      state.gskuItems = Array.isArray(cfg.gskuItems) ? cfg.gskuItems : [];
+      state.gskuOptions = (cfg.gskuOptions && typeof cfg.gskuOptions === 'object') ? cfg.gskuOptions : {};
     }
 
     async function loadSurveyConfig(forceRefresh) {
@@ -423,9 +450,12 @@
       try {
         const res = await callApi('getSurveyConfig');
         applyConfig(res);
-        saveJson(CFG_CACHE_KEY, { stores: state.stores, items: state.items, options: state.options, savedAt: Date.now() });
+        saveJson(CFG_CACHE_KEY, {
+          stores: state.stores, items: state.items, options: state.options,
+          gskuItems: state.gskuItems, gskuOptions: state.gskuOptions, savedAt: Date.now()
+        });
         state.loading = false;
-        if (forceRefresh) toast(`已同步 ${state.stores.length} 間店舖及 ${state.items.length} 項 OSD`, 'pass');
+        if (forceRefresh) toast(`已同步 ${state.stores.length} 間店舖 · ${state.items.length} 項 OSD · ${state.gskuItems.length} 項 GSKU`, 'pass');
       } catch (err) {
         const cached = loadJson(CFG_CACHE_KEY, null);
         if (cached && cached.stores && cached.items && !forceRefresh) {
@@ -458,6 +488,36 @@
       return state.items
         .filter(it => Number(it.active) === 1 && targets[it.code] !== undefined && targets[it.code] !== '' && String(targets[it.code]) !== '0')
         .map(it => Object.assign({}, it, { targetQty: targets[it.code] }));
+    }
+
+    function getStoreGskuChannel(store) {
+      if (!store) return 'Macau OT';
+      if (store.GSKU_Channel) return store.GSKU_Channel;
+      return String(store.Sold_To_Store_Type || '').trim().toUpperCase() === 'A' ? 'Macau SMK' : 'Macau OT';
+    }
+
+    function getActiveGskus(store) {
+      if (!store) return [];
+      const ch = getStoreGskuChannel(store).toLowerCase();
+      return state.gskuItems
+        .filter(g => Number(g.active) === 1 && String(g.channel || '').trim().toLowerCase() === ch)
+        .map((g, idx) => Object.assign({}, g, { _gkey: `${g.channel}_${g.barcode}_${idx}` }));
+    }
+
+    function getGskuCategories(activeGskus) {
+      const order = [];
+      const byCat = {};
+      activeGskus.forEach(g => {
+        const c = g.category || '其他';
+        if (!byCat[c]) { byCat[c] = []; order.push(c); }
+        byCat[c].push(g);
+      });
+      return order.map(name => ({ name, items: byCat[name] }));
+    }
+
+    function getGskuOptionsForItem(item) {
+      const set = state.gskuOptions[item.optionSet] || state.gskuOptions.STD || [];
+      return set;
     }
 
     function getOptionsForItem(item) {
@@ -815,13 +875,21 @@
 
       const activeOsds = getActiveOsds(store);
       const answeredCount = activeOsds.filter(it => state.draft.answers[it.varId] !== undefined && state.draft.answers[it.varId] !== '').length;
-      if (answeredCount < activeOsds.length) {
-        toast(`請先完成全部 OSD 核查（尚欠 ${activeOsds.length - answeredCount} 項）`, 'warn');
-        state.draft.screen = 'hub';
+      const activeGskus = getActiveGskus(store);
+      const answeredGskuCount = activeGskus.filter(g => state.draft.gskuAnswers[g._gkey] !== undefined && state.draft.gskuAnswers[g._gkey] !== '').length;
+      if (answeredCount < activeOsds.length || answeredGskuCount < activeGskus.length) {
+        toast(`請先完成全部 OSD 及 GSKU 核查（尚欠 OSD ${activeOsds.length - answeredCount} 項 · GSKU ${activeGskus.length - answeredGskuCount} 項）`, 'warn');
+        state.draft.screen = 'sections';
         saveJson(DRAFT_KEY, state.draft);
         render();
         return;
       }
+      const gskuRecords = activeGskus.map(g => ({
+        category: g.category,
+        barcode: g.barcode,
+        label: g.label,
+        answer: state.draft.gskuAnswers[g._gkey] || ''
+      }));
       const payload = {
         visitDate: state.draft.visitDate,
         storeCode: store.New_SoldTo,
@@ -832,12 +900,15 @@
           Region: store.Region || '',
           ADDRESS: store.ADDRESS,
           Sold_To_Store_Type: store.Sold_To_Store_Type,
-          Store_Type: store.Store_Type
+          Store_Type: store.Store_Type,
+          GSKU_Channel: getStoreGskuChannel(store)
         },
         storeInfo: computeStoreInfo(state.draft.visitDate, store),
         activeOsdCount: activeOsds.length,
         answeredOsdCount: answeredCount,
+        activeGskuCount: activeGskus.length,
         answers: state.draft.answers,
+        gskuRecords: gskuRecords,
         photos: state.draft.photos,
         auditor: aud
       };
@@ -1075,6 +1146,7 @@
           if (!picked) return;
           if (state.draft.storeKey && state.draft.storeKey !== key) {
             state.draft.answers = {};
+            state.draft.gskuAnswers = {};
             state.draft.photos = {};
           }
           state.draft.storeKey = key;
@@ -1119,20 +1191,108 @@
         bindPhotoEvents(stage);
         bIn.innerHTML = `
           <button type="button" id="btn-prev" class="btn btn-outline">返回</button>
-          <button type="button" id="btn-next" class="btn btn-primary">下一步：OSD 核查清單 →</button>`;
+          <button type="button" id="btn-next" class="btn btn-primary">下一步：選擇核查部份 →</button>`;
         bIn.querySelector('#btn-prev').onclick = () => { state.draft.screen = 'store'; saveJson(DRAFT_KEY, state.draft); render(); };
-        bIn.querySelector('#btn-next').onclick = () => { state.draft.screen = 'hub'; saveJson(DRAFT_KEY, state.draft); render(); window.scrollTo(0, 0); };
+        bIn.querySelector('#btn-next').onclick = () => { state.draft.screen = 'sections'; saveJson(DRAFT_KEY, state.draft); render(); window.scrollTo(0, 0); };
         return;
       }
 
       // -----------------------------------------------------------------------
-      // SCREEN 3: OSD CHECKLIST HUB
+      // SCREEN 3: MAIN AUDIT HUB (OSD CHECK + GSKU CHECK)
       // -----------------------------------------------------------------------
       const activeOsds = getActiveOsds(store);
+      const activeGskus = getActiveGskus(store);
+      const osdDoneCnt = activeOsds.filter(it => state.draft.answers[it.varId] !== undefined && state.draft.answers[it.varId] !== '').length;
+      const gskuDoneCnt = activeGskus.filter(g => state.draft.gskuAnswers[g._gkey] !== undefined && state.draft.gskuAnswers[g._gkey] !== '').length;
+      const osdAllDone = osdDoneCnt === activeOsds.length;
+      const gskuAllDone = gskuDoneCnt === activeGskus.length;
+      const bothAllDone = osdAllDone && gskuAllDone;
 
-      if (screen === 'hub') {
+      if (screen === 'sections') {
         back.classList.remove('invisible');
         back.onclick = () => { state.draft.screen = 'storefront'; saveJson(DRAFT_KEY, state.draft); render(); };
+        bar.classList.remove('hidden');
+        hTitle.textContent = `${store.New_SoldTo} ${store.SoldTo_Name}`;
+        const chLbl = getStoreGskuChannel(store) === 'Macau SMK' ? '超市 (SMK)' : '藥房 (OT)';
+        hSub.textContent = `${chLbl} · OSD ${osdDoneCnt}/${activeOsds.length} · GSKU ${gskuDoneCnt}/${activeGskus.length}`;
+
+        const totalAll = activeOsds.length + activeGskus.length;
+        const doneAll = osdDoneCnt + gskuDoneCnt;
+        pFill.style.width = `${Math.round(25 + (doneAll / Math.max(1, totalAll)) * 65)}%`;
+        if (bothAllDone) pFill.classList.add('t-pass');
+
+        stage.innerHTML = `
+          <span class="step-kicker ${bothAllDone ? 't-pass' : ''}">步驟 3 / 4 · 核查主選單</span>
+          <h1 class="step-title">請選擇核查部份</h1>
+          <p class="step-desc">請完成以下所有 OSD 陳列及 GSKU 舖貨核查項目，完成後即可提交問卷。</p>
+
+          <button type="button" class="sec-card ${osdAllDone ? 'done' : ''}" id="open-osd-hub">
+            <div class="osd-card-head">
+              <span class="pill ${osdAllDone ? 'p-pass' : 'p-blue'}">${osdAllDone ? '✓ 已完成' : '待完成'}</span>
+              <span class="pill p-muted tabular">${osdDoneCnt} / ${activeOsds.length} 項</span>
+            </div>
+            <div style="font-size:17px;font-weight:800;color:var(--ink);">OSD 陳列核查（含拍照）</div>
+            <div style="font-size:13px;color:var(--ink-2);">核查本店舖獲分配的 ${activeOsds.length} 項 OSD 陳列狀態並上載現場相片 →</div>
+          </button>
+
+          ${activeGskus.length > 0 ? `<button type="button" class="sec-card ${gskuAllDone ? 'done' : ''}" id="open-gsku-hub">
+            <div class="osd-card-head">
+              <span class="pill ${gskuAllDone ? 'p-pass' : 'p-purple'}">${gskuAllDone ? '✓ 已完成' : '待完成'}</span>
+              <div style="display:flex;gap:5px;">
+                <span class="pill p-warn">${esc(chLbl)}</span>
+                <span class="pill p-muted tabular">${gskuDoneCnt} / ${activeGskus.length} 項</span>
+              </div>
+            </div>
+            <div style="font-size:17px;font-weight:800;color:var(--ink);">GSKU 舖貨核查</div>
+            <div style="font-size:13px;color:var(--ink-2);">按類別（Baby / Fem / Fabric / Skin / Hair / Oral / Shave）檢查 ${activeGskus.length} 款產品現貨狀態 →</div>
+          </button>` : ''}`;
+
+        stage.querySelector('#open-osd-hub').onclick = () => {
+          state.draft.screen = 'hub';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        const btnGsku = stage.querySelector('#open-gsku-hub');
+        if (btnGsku) btnGsku.onclick = () => {
+          state.draft.screen = 'gsku-hub';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+
+        const remParts = [];
+        if (!osdAllDone) remParts.push(`OSD ${activeOsds.length - osdDoneCnt} 項`);
+        if (!gskuAllDone) remParts.push(`GSKU ${activeGskus.length - gskuDoneCnt} 項`);
+
+        bIn.innerHTML = `
+          <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
+          ${bothAllDone
+            ? `<button type="button" id="btn-to-aud" class="btn btn-pass">全部已完成 · 前往提交 →</button>`
+            : `<button type="button" id="btn-need-more" class="btn btn-primary" disabled>尚欠 ${esc(remParts.join(' · '))}</button>`}`;
+
+        bIn.querySelector('#btn-prev').onclick = () => {
+          state.draft.screen = 'storefront';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        const btnAud = bIn.querySelector('#btn-to-aud');
+        if (btnAud) btnAud.onclick = () => {
+          state.draft.screen = 'auditor';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        return;
+      }
+
+      // -----------------------------------------------------------------------
+      // SCREEN 3A: OSD CHECKLIST HUB
+      // -----------------------------------------------------------------------
+      if (screen === 'hub') {
+        back.classList.remove('invisible');
+        back.onclick = () => { state.draft.screen = 'sections'; saveJson(DRAFT_KEY, state.draft); render(); };
         bar.classList.remove('hidden');
         hTitle.textContent = `${store.New_SoldTo} ${store.SoldTo_Name}`;
         hSub.textContent = `應核查 ${activeOsds.length} 項 OSD · 已上載 ${countAllPhotos(state.draft.photos)} 張相片`;
@@ -1190,7 +1350,7 @@
         if (activeOsds.length === 0) {
           bIn.innerHTML = `
             <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
-            <button type="button" id="btn-to-aud" class="btn btn-primary">前往提交 →</button>`;
+            <button type="button" id="btn-done-osd" class="btn btn-pass">返回主選單 ✓</button>`;
         } else if (firstTodoIdx >= 0) {
           bIn.innerHTML = `
             <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
@@ -1198,7 +1358,7 @@
         } else {
           bIn.innerHTML = `
             <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
-            <button type="button" id="btn-to-aud" class="btn btn-pass">全部已完成 · 前往提交 →</button>`;
+            <button type="button" id="btn-done-osd" class="btn btn-pass">${bothAllDone ? '全部已完成 · 前往提交 →' : '完成 OSD · 返回主選單 ✓'}</button>`;
         }
 
         stage.querySelectorAll('[data-flt]').forEach(b => b.onclick = () => {
@@ -1213,7 +1373,7 @@
           window.scrollTo(0, 0);
         });
         bIn.querySelector('#btn-prev').onclick = () => {
-          state.draft.screen = 'storefront';
+          state.draft.screen = 'sections';
           saveJson(DRAFT_KEY, state.draft);
           render();
           window.scrollTo(0, 0);
@@ -1225,9 +1385,9 @@
           render();
           window.scrollTo(0, 0);
         };
-        const btnToAud = bIn.querySelector('#btn-to-aud');
-        if (btnToAud) btnToAud.onclick = () => {
-          state.draft.screen = 'auditor';
+        const btnDoneOsd = bIn.querySelector('#btn-done-osd');
+        if (btnDoneOsd) btnDoneOsd.onclick = () => {
+          state.draft.screen = bothAllDone ? 'auditor' : 'sections';
           saveJson(DRAFT_KEY, state.draft);
           render();
           window.scrollTo(0, 0);
@@ -1302,7 +1462,9 @@
 
         const allDoneNow = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
         const nextBtnCls = allDoneNow ? 'btn-pass' : 'btn-primary';
-        const nextBtnTxt = allDoneNow ? '全部已完成 · 前往提交 →' : (isLast ? '返回清單補填未完成項' : '下一項 →');
+        const nextBtnTxt = allDoneNow
+          ? (gskuAllDone ? '全部已完成 · 前往提交 →' : '完成 OSD · 返回主選單 ✓')
+          : (isLast ? '返回清單補填未完成項' : '下一項 →');
 
         bIn.innerHTML = `
           <button type="button" id="btn-prev" class="btn btn-outline">清單</button>
@@ -1321,8 +1483,13 @@
           }
           const allDoneAfter = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
           if (allDoneAfter) {
-            state.draft.screen = 'auditor';
-            toast('全部 OSD 已完成 ✓', 'pass');
+            if (gskuAllDone) {
+              state.draft.screen = 'auditor';
+              toast('OSD 及 GSKU 全部已完成 ✓', 'pass');
+            } else {
+              state.draft.screen = 'sections';
+              toast('OSD 已全部完成！請繼續 GSKU 核查 ✓', 'pass');
+            }
           } else if (!isLast) {
             state.draft.screen = `osd:${idx + 1}`;
           } else {
@@ -1338,21 +1505,198 @@
       }
 
       // -----------------------------------------------------------------------
+      // SCREEN 3C: GSKU CATEGORY HUB
+      // -----------------------------------------------------------------------
+      const gskuCats = getGskuCategories(activeGskus);
+
+      if (screen === 'gsku-hub') {
+        back.classList.remove('invisible');
+        back.onclick = () => { state.draft.screen = 'sections'; saveJson(DRAFT_KEY, state.draft); render(); };
+        bar.classList.remove('hidden');
+        const chLbl = getStoreGskuChannel(store) === 'Macau SMK' ? '超市 (SMK)' : '藥房 (OT)';
+        hTitle.textContent = `GSKU 舖貨核查 · ${chLbl}`;
+        hSub.textContent = `${store.New_SoldTo} ${store.SoldTo_Name}`;
+        pFill.style.width = `${Math.round(30 + (gskuDoneCnt / Math.max(1, activeGskus.length)) * 55)}%`;
+        if (gskuAllDone) pFill.classList.add('t-pass');
+
+        const firstTodoCatIdx = gskuCats.findIndex(c => c.items.some(g => !state.draft.gskuAnswers[g._gkey]));
+
+        stage.innerHTML = `
+          <span class="step-kicker ${gskuAllDone ? 't-pass' : ''}">GSKU 核查 · 已完成 ${gskuDoneCnt} / ${activeGskus.length} 項</span>
+          <h1 class="step-title">請選擇產品類別</h1>
+          <p class="step-desc">點擊類別進入逐項核查（共 ${gskuCats.length} 個類別 · ${activeGskus.length} 款產品）。</p>
+          <div class="osd-list">
+            ${gskuCats.map((cat, cIdx) => {
+              const cDone = cat.items.filter(g => !!state.draft.gskuAnswers[g._gkey]).length;
+              const cAll = cDone === cat.items.length;
+              return `<button type="button" class="osd-card ${cAll ? 'done-pass' : ''}" data-open-gcat="${cIdx}">
+                <div class="osd-card-head">
+                  <span class="pill ${cAll ? 'p-pass' : 'p-purple'}">${cAll ? '✓ 已完成' : '待核查'}</span>
+                  <span class="pill p-muted tabular">${cDone} / ${cat.items.length} 款</span>
+                </div>
+                <div class="osd-card-title">${esc(cat.name)}</div>
+                <div class="osd-card-foot">
+                  <span style="font-size:12.5px;color:var(--ink-2);">${cAll ? '全部產品已完成核查' : `尚欠 ${cat.items.length - cDone} 款未核查`}</span>
+                  <span style="font-size:12px;color:var(--ink-3);font-weight:700;">進入 →</span>
+                </div>
+              </button>`;
+            }).join('')}
+          </div>`;
+
+        bIn.innerHTML = `
+          <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
+          ${firstTodoCatIdx >= 0
+            ? `<button type="button" id="btn-next-gcat" class="btn btn-primary">${gskuDoneCnt === 0 ? `開始 ${esc(gskuCats[0].name)} →` : `繼續 ${esc(gskuCats[firstTodoCatIdx].name)} →`}</button>`
+            : `<button type="button" id="btn-done-gsku" class="btn btn-pass">${bothAllDone ? '全部已完成 · 前往提交 →' : '完成 GSKU · 返回主選單 ✓'}</button>`}`;
+
+        stage.querySelectorAll('[data-open-gcat]').forEach(b => b.onclick = () => {
+          state.draft.screen = `gsku-cat:${b.dataset.openGcat}`;
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        });
+        bIn.querySelector('#btn-prev').onclick = () => {
+          state.draft.screen = 'sections';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        const btnNextCat = bIn.querySelector('#btn-next-gcat');
+        if (btnNextCat) btnNextCat.onclick = () => {
+          state.draft.screen = `gsku-cat:${firstTodoCatIdx}`;
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        const btnDoneGsku = bIn.querySelector('#btn-done-gsku');
+        if (btnDoneGsku) btnDoneGsku.onclick = () => {
+          state.draft.screen = bothAllDone ? 'auditor' : 'sections';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        return;
+      }
+
+      // -----------------------------------------------------------------------
+      // SCREEN 3D: GSKU CATEGORY ITEMS LIST
+      // -----------------------------------------------------------------------
+      if (screen.startsWith('gsku-cat:')) {
+        const cIdx = Number(screen.split(':')[1] || 0);
+        const cat = gskuCats[cIdx];
+        if (!cat) { state.draft.screen = 'gsku-hub'; render(); return; }
+
+        const totalCats = gskuCats.length;
+        const isLastCat = cIdx === totalCats - 1;
+        const cDone = cat.items.filter(g => !!state.draft.gskuAnswers[g._gkey]).length;
+        const cAllDone = cDone === cat.items.length;
+
+        back.classList.remove('invisible');
+        back.onclick = () => { state.draft.screen = 'gsku-hub'; saveJson(DRAFT_KEY, state.draft); render(); };
+        bar.classList.remove('hidden');
+        hTitle.textContent = `GSKU · ${cat.name} (${cIdx + 1}/${totalCats})`;
+        hSub.textContent = `本類別已完成 ${cDone} / ${cat.items.length} 款`;
+        pFill.style.width = `${Math.round(30 + (gskuDoneCnt / Math.max(1, activeGskus.length)) * 55)}%`;
+        if (gskuAllDone) pFill.classList.add('t-pass');
+
+        stage.innerHTML = `
+          <span class="step-kicker ${cAllDone ? 't-pass' : ''}">GSKU 類別 ${cIdx + 1} / ${totalCats} · 已完成 ${cDone} / ${cat.items.length} 款</span>
+          <h1 class="step-title">${esc(cat.name)}</h1>
+          <p class="step-desc">請逐一選擇每款產品的現場舖貨狀態。</p>
+          ${cat.items.map((g, gIdx) => {
+            const opts = getGskuOptionsForItem(g);
+            const curVal = state.draft.gskuAnswers[g._gkey] || '';
+            const selOpt = opts.find(o => o.label === curVal);
+            const cardCls = selOpt ? ('answered-' + selOpt.status) : '';
+            return `<div class="gsku-sku-card ${cardCls}" data-gcard="${esc(g._gkey)}">
+              <div style="display:flex;gap:10px;align-items:flex-start;">
+                ${g.imageUrl ? `<img class="ref-thumb" src="${esc(g.imageUrl)}" alt="${esc(g.label)}" data-gsku-img="${esc(g.imageUrl)}" data-gsku-ttl="${esc(g.label)}" onerror="this.style.display='none'" />` : ''}
+                <div style="flex:1;min-width:0;">
+                  <div class="gsku-barcode tabular">#${gIdx + 1} · ${esc(g.barcode)}</div>
+                  <div class="gsku-desc">${esc(g.label)}</div>
+                </div>
+              </div>
+              <div class="choice-list">
+                ${opts.map(o => {
+                  const isSel = curVal === o.label;
+                  return `<button type="button" class="choice-btn ${isSel ? ('selected st-' + o.status) : ''}" data-gkey="${esc(g._gkey)}" data-gval="${esc(o.label)}">
+                    <span class="choice-radio">${isSel ? '✓' : ''}</span>
+                    <span>${esc(o.label)}</span>
+                  </button>`;
+                }).join('')}
+              </div>
+            </div>`;
+          }).join('')}`;
+
+        stage.querySelectorAll('[data-gsku-img]').forEach(im => im.onclick = () => {
+          openSheet('產品參考圖片', `<img src="${esc(im.dataset.gskuImg)}" style="width:100%;border-radius:12px;" /><div style="font-size:13px;font-weight:700;">${esc(im.dataset.gskuTtl)}</div>`);
+        });
+
+        stage.querySelectorAll('[data-gkey]').forEach(b => b.onclick = () => {
+          state.draft.gskuAnswers[b.dataset.gkey] = b.dataset.gval;
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+        });
+
+        const nextCatBtnCls = gskuAllDone ? 'btn-pass' : 'btn-primary';
+        const nextCatBtnTxt = gskuAllDone
+          ? (osdAllDone ? '全部已完成 · 前往提交 →' : '完成 GSKU · 返回主選單 ✓')
+          : (isLastCat ? '返回類別清單' : `下一類別：${esc(gskuCats[cIdx + 1].name)} →`);
+
+        bIn.innerHTML = `
+          <button type="button" id="btn-prev" class="btn btn-outline">類別清單</button>
+          <button type="button" id="btn-next" class="btn ${nextCatBtnCls}">${nextCatBtnTxt}</button>`;
+
+        bIn.querySelector('#btn-prev').onclick = () => {
+          state.draft.screen = 'gsku-hub';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        bIn.querySelector('#btn-next').onclick = () => {
+          const missInCat = cat.items.filter(g => !state.draft.gskuAnswers[g._gkey]);
+          if (missInCat.length > 0) {
+            toast(`本類別尚欠 ${missInCat.length} 款未選擇，請先完成`, 'warn');
+            const firstMiss = stage.querySelector(`[data-gcard="${CSS.escape(missInCat[0]._gkey)}"]`);
+            if (firstMiss) firstMiss.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+          }
+          const gAllAfter = activeGskus.every(g => !!state.draft.gskuAnswers[g._gkey]);
+          if (gAllAfter) {
+            if (osdAllDone) {
+              state.draft.screen = 'auditor';
+              toast('OSD 及 GSKU 全部已完成 ✓', 'pass');
+            } else {
+              state.draft.screen = 'sections';
+              toast('GSKU 已全部完成！請繼續 OSD 核查 ✓', 'pass');
+            }
+          } else if (!isLastCat) {
+            state.draft.screen = `gsku-cat:${cIdx + 1}`;
+          } else {
+            state.draft.screen = 'gsku-hub';
+            toast('尚有其他類別未完成，請先補填', 'warn');
+          }
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        return;
+      }
+
+      // -----------------------------------------------------------------------
       // SCREEN 4: AUDITOR & SUBMIT
       // -----------------------------------------------------------------------
       if (screen === 'auditor') {
         back.classList.remove('invisible');
-        back.onclick = () => { state.draft.screen = 'hub'; saveJson(DRAFT_KEY, state.draft); render(); };
+        back.onclick = () => { state.draft.screen = 'sections'; saveJson(DRAFT_KEY, state.draft); render(); };
         bar.classList.remove('hidden');
         hTitle.textContent = '確認及提交';
         hSub.textContent = `${store.New_SoldTo} ${store.SoldTo_Name}`;
         pFill.style.width = '95%';
         pFill.classList.add('t-pass');
 
-        const answeredCnt = activeOsds.filter(it => state.draft.answers[it.varId] !== undefined && state.draft.answers[it.varId] !== '').length;
-        const missingCnt = activeOsds.length - answeredCnt;
-        if (missingCnt > 0) {
-          state.draft.screen = 'hub';
+        if (!bothAllDone) {
+          state.draft.screen = 'sections';
           saveJson(DRAFT_KEY, state.draft);
           render();
           return;
@@ -1366,23 +1710,21 @@
           <div class="store-banner">
             <div class="store-banner-row"><span class="store-banner-lbl">探訪日期</span><span class="store-banner-val tabular">${esc(state.draft.visitDate)}</span></div>
             <div class="store-banner-row"><span class="store-banner-lbl">店舖</span><span class="store-banner-val">${esc(store.New_SoldTo)} ${esc(store.SoldTo_Name)}</span></div>
-            <div class="store-banner-row"><span class="store-banner-lbl">已核查 OSD</span><span class="store-banner-val tabular">${answeredCnt} / ${activeOsds.length} 項</span></div>
+            <div class="store-banner-row"><span class="store-banner-lbl">OSD 陳列核查</span><span class="store-banner-val tabular">${osdDoneCnt} / ${activeOsds.length} 項 ✓</span></div>
+            ${activeGskus.length > 0 ? `<div class="store-banner-row"><span class="store-banner-lbl">GSKU 舖貨核查</span><span class="store-banner-val tabular">${gskuDoneCnt} / ${activeGskus.length} 款 ✓</span></div>` : ''}
             <div class="store-banner-row"><span class="store-banner-lbl">已上載相片</span><span class="store-banner-val tabular">共 ${totalPh} 張（門口 ${sfCnt} 張 · OSD ${totalPh - sfCnt} 張）</span></div>
           </div>
-          ${missingCnt > 0 ? `<div class="q-card" style="border-color:var(--warn);background:var(--warn-bg);color:#92400e;font-size:13.5px;font-weight:700;">
-            ⚠️ 尚有 ${missingCnt} 項 OSD 未填寫答案。你可以按「返回清單」補填，或確認無誤後直接提交。
-          </div>` : ''}
           <div class="q-card">
             <label class="field-label">核查員編號 (Auditor) *</label>
             <input type="text" id="inp-aud" class="m-input" value="${esc(state.draft.auditor)}" placeholder="例如：A01 / M01" />
           </div>`;
 
         bIn.innerHTML = `
-          <button type="button" id="btn-prev" class="btn btn-outline">返回清單</button>
+          <button type="button" id="btn-prev" class="btn btn-outline">返回主選單</button>
           <button type="button" id="btn-submit" class="btn btn-pass" ${state.submitting ? 'disabled' : ''}>${state.submitting ? '正在上傳數據及相片…' : '提交核查結果 ✓'}</button>`;
 
         stage.querySelector('#inp-aud').oninput = e => { state.draft.auditor = e.target.value; saveJson(DRAFT_KEY, state.draft); };
-        bIn.querySelector('#btn-prev').onclick = () => { state.draft.screen = 'hub'; saveJson(DRAFT_KEY, state.draft); render(); };
+        bIn.querySelector('#btn-prev').onclick = () => { state.draft.screen = 'sections'; saveJson(DRAFT_KEY, state.draft); render(); };
         bIn.querySelector('#btn-submit').onclick = submitCurrentAudit;
         return;
       }
