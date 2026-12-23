@@ -813,8 +813,10 @@
         visitDate: state.draft.visitDate,
         storeCode: store.New_SoldTo,
         storeSnapshot: {
+          Grouping: store.Grouping || '',
           New_SoldTo: store.New_SoldTo,
           SoldTo_Name: store.SoldTo_Name,
+          Region: store.Region || '',
           ADDRESS: store.ADDRESS,
           Sold_To_Store_Type: store.Sold_To_Store_Type,
           Store_Type: store.Store_Type
@@ -1009,29 +1011,30 @@
         const q = String(state.draft.storeQuery || '').trim().toLowerCase();
         const filtered = state.stores.filter(s => {
           if (!q) return true;
-          return `${s.New_SoldTo} ${s.SoldTo_Name} ${s.ADDRESS} ${s.Sold_To_Store_Type}`.toLowerCase().includes(q);
+          return `${s.Grouping || ''} ${s.New_SoldTo} ${s.SoldTo_Name} ${s.Region || ''} ${s.ADDRESS} ${s.Sold_To_Store_Type}`.toLowerCase().includes(q);
         });
 
         stage.innerHTML = `
           <span class="step-kicker">步驟 1 / 4 · 選擇店舖</span>
           <h1 class="step-title">Macau OT Audit</h1>
-          <p class="step-desc">請選擇探訪日期並搜尋店舖（Sold To / 店名 / 地址）。</p>
+          <p class="step-desc">請選擇探訪日期並搜尋店舖（Sold To / 連鎖名稱 / 地區 / 店名 / 地址）。</p>
           <div class="q-card">
             <label class="field-label">探訪日期</label>
             <input type="date" id="inp-date" class="m-input tabular" value="${esc(state.draft.visitDate)}" />
           </div>
           <div class="q-card">
             <label class="field-label">搜尋店舖</label>
-            <input type="text" id="inp-search" class="m-input" value="${esc(state.draft.storeQuery)}" placeholder="輸入 Sold To、店舖名稱、地址或 Rank…" />
+            <input type="text" id="inp-search" class="m-input" value="${esc(state.draft.storeQuery)}" placeholder="輸入 Sold To、連鎖名稱、地區、店名或 Rank…" />
             <div class="store-list">
               ${filtered.slice(0, 60).map(s => {
                 const isSel = String(state.draft.storeCode) === String(s.New_SoldTo);
                 const osdCnt = getActiveOsds(s).length;
                 return `<button type="button" class="store-card ${isSel ? 'selected' : ''}" data-pick="${esc(s.New_SoldTo)}">
                   <div class="store-top">
-                    <span class="store-code tabular">SOLD TO: ${esc(s.New_SoldTo)}</span>
-                    <div style="display:flex;gap:5px;">
-                      ${s.Sold_To_Store_Type ? `<span class="pill p-muted">${esc(s.Sold_To_Store_Type)}</span>` : ''}
+                    <span class="store-code tabular">${s.Grouping ? `${esc(s.Grouping)} · ` : ''}${esc(s.New_SoldTo)}</span>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+                      ${s.Region ? `<span class="pill p-muted">${esc(s.Region)}</span>` : ''}
+                      ${s.Sold_To_Store_Type ? `<span class="pill p-warn">Rank ${esc(s.Sold_To_Store_Type)}</span>` : ''}
                       <span class="pill p-blue">${osdCnt} 項 OSD</span>
                     </div>
                   </div>
@@ -1089,7 +1092,9 @@
           <h1 class="step-title">上載店舖門口相片</h1>
           <div class="store-banner">
             <div class="store-banner-row"><span class="store-banner-lbl">SOLD TO</span><span class="store-banner-val tabular">${esc(store.New_SoldTo)}</span></div>
+            ${store.Grouping ? `<div class="store-banner-row"><span class="store-banner-lbl">GROUPING</span><span class="store-banner-val">${esc(store.Grouping)}</span></div>` : ''}
             <div class="store-banner-row"><span class="store-banner-lbl">STORE NAME</span><span class="store-banner-val">${esc(store.SoldTo_Name)}</span></div>
+            ${store.Region ? `<div class="store-banner-row"><span class="store-banner-lbl">REGION</span><span class="store-banner-val">${esc(store.Region)}</span></div>` : ''}
             <div class="store-banner-row"><span class="store-banner-lbl">ADDRESS</span><span class="store-banner-val">${esc(store.ADDRESS)}</span></div>
             <div class="store-banner-row"><span class="store-banner-lbl">Store Rank</span><span class="store-banner-val">${esc(store.Sold_To_Store_Type || '-')}</span></div>
           </div>
