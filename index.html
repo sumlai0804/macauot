@@ -393,7 +393,6 @@
       optionByCode: {},
       gskuItems: [],
       gskuOptions: {},
-      gskuImgManifest: {},
       draft: Object.assign(defaultDraft(), loadJson(DRAFT_KEY, {})),
       history: loadJson(HISTORY_KEY, []),
       queue: loadJson(QUEUE_KEY, []),
@@ -537,31 +536,20 @@
 
     function getGskuProductImages(item) {
       const out = [];
-      if (item.imageUrl) {
-        String(item.imageUrl).split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean).forEach((u, idx, arr) => {
-          out.push({ src: u, tag: arr.length > 1 ? (idx === 0 ? '新版' : '舊版') : '' });
-        });
-        if (out.length) return out;
-      }
-      const bc = String(item.barcode || '').trim();
-      const arr = state.gskuImgManifest && state.gskuImgManifest[bc];
-      if (Array.isArray(arr) && arr.length) {
-        return arr.map(x => ({ src: `./gsku-imgs/${x.file}`, tag: x.tag || '' }));
-      }
-      return [];
-    }
-
-    async function loadGskuImgManifest() {
-      try {
-        const r = await fetch('./gsku-imgs/manifest.json');
-        if (r.ok) {
-          const data = await r.json();
-          if (data && typeof data === 'object') {
-            state.gskuImgManifest = data;
-            render();
-          }
+      if (!item || !item.imageUrl) return out;
+      const lines = String(item.imageUrl).split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
+      lines.forEach((seg, idx) => {
+        let tag = '', src = seg;
+        const barIdx = seg.indexOf('|');
+        if (barIdx !== -1) {
+          tag = seg.slice(0, barIdx).trim();
+          src = seg.slice(barIdx + 1).trim();
+        } else if (lines.length > 1) {
+          tag = idx === 0 ? '新版' : '舊版';
         }
-      } catch (e) {}
+        if (src) out.push({ src, tag });
+      });
+      return out;
     }
 
     function getOptionsForItem(item) {
@@ -1858,7 +1846,6 @@
     }
 
     // Boot
-    loadGskuImgManifest();
     loadSurveyConfig(false);
   </script>
 </body>
