@@ -1295,7 +1295,8 @@
         back.onclick = () => { state.draft.screen = 'sections'; saveJson(DRAFT_KEY, state.draft); render(); };
         bar.classList.remove('hidden');
         hTitle.textContent = `${store.New_SoldTo} ${store.SoldTo_Name}`;
-        hSub.textContent = `應核查 ${activeOsds.length} 項 OSD · 已上載 ${countAllPhotos(state.draft.photos)} 張相片`;
+        const osdPhCnt = (state.draft.photos.OSD_Display || []).length;
+        hSub.textContent = `應核查 ${activeOsds.length} 項 OSD · 已上載 ${osdPhCnt} 張 OSD 相片`;
 
         const doneCount = activeOsds.filter(it => state.draft.answers[it.varId] !== undefined && state.draft.answers[it.varId] !== '').length;
         const allDone = activeOsds.length > 0 && doneCount === activeOsds.length;
@@ -1315,7 +1316,7 @@
         stage.innerHTML = `
           <span class="step-kicker ${allDone ? 't-pass' : ''}">步驟 3 / 4 · 已完成 ${doneCount} / ${activeOsds.length} 項 OSD</span>
           <h1 class="step-title">OSD 核查清單</h1>
-          <p class="step-desc">點擊任何一項 OSD 進行評分及拍照，或按下方按鈕順序逐項核查。</p>
+          <p class="step-desc">點擊任何一項 OSD 進行評分，全部完成後再一次過上載所有 Display / Shelf 相片。</p>
           <div class="filter-pills">
             <button type="button" class="f-pill ${f === 'all' ? 'active' : ''}" data-flt="all">全部 (${activeOsds.length})</button>
             <button type="button" class="f-pill ${f === 'todo' ? 'active' : ''}" data-flt="todo">未完成 (${activeOsds.length - doneCount})</button>
@@ -1326,7 +1327,6 @@
               const ansCode = state.draft.answers[it.varId];
               const opts = getOptionsForItem(it);
               const selOpt = opts.find(o => Number(o.code) === Number(ansCode));
-              const phCnt = (state.draft.photos[it.code] || []).length;
               const grpCls = it.group === 'V' ? 'p-purple' : it.group === 'S' ? 'p-warn' : 'p-blue';
               const cardCls = selOpt ? ('done-' + selOpt.status) : '';
               const stCls = selOpt ? ('p-' + selOpt.status) : 'p-muted';
@@ -1336,7 +1336,6 @@
                     <span class="pill ${grpCls} tabular">${esc(it.code)}</span>
                     <span class="pill p-muted tabular">${esc(it.targetQty)} 層/個</span>
                   </div>
-                  ${phCnt ? `<span class="pill p-blue">📷 ${phCnt}</span>` : ''}
                 </div>
                 <div class="osd-card-title">${esc(it.label)}</div>
                 <div class="osd-card-foot">
@@ -1350,7 +1349,7 @@
         if (activeOsds.length === 0) {
           bIn.innerHTML = `
             <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
-            <button type="button" id="btn-done-osd" class="btn btn-pass">返回主選單 ✓</button>`;
+            <button type="button" id="btn-to-osd-photo" class="btn btn-primary">上載 OSD 相片 →</button>`;
         } else if (firstTodoIdx >= 0) {
           bIn.innerHTML = `
             <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
@@ -1358,7 +1357,7 @@
         } else {
           bIn.innerHTML = `
             <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
-            <button type="button" id="btn-done-osd" class="btn btn-pass">${bothAllDone ? '全部已完成 · 前往提交 →' : '完成 OSD · 返回主選單 ✓'}</button>`;
+            <button type="button" id="btn-to-osd-photo" class="btn btn-pass">下一步：上載 OSD 相片 →</button>`;
         }
 
         stage.querySelectorAll('[data-flt]').forEach(b => b.onclick = () => {
@@ -1385,9 +1384,9 @@
           render();
           window.scrollTo(0, 0);
         };
-        const btnDoneOsd = bIn.querySelector('#btn-done-osd');
-        if (btnDoneOsd) btnDoneOsd.onclick = () => {
-          state.draft.screen = bothAllDone ? 'auditor' : 'sections';
+        const btnOsdPhoto = bIn.querySelector('#btn-to-osd-photo');
+        if (btnOsdPhoto) btnOsdPhoto.onclick = () => {
+          state.draft.screen = 'osd-photo';
           saveJson(DRAFT_KEY, state.draft);
           render();
           window.scrollTo(0, 0);
@@ -1396,7 +1395,7 @@
       }
 
       // -----------------------------------------------------------------------
-      // SCREEN 3B: FOCUSED SINGLE OSD ITEM AUDIT + PHOTO
+      // SCREEN 3B: FOCUSED SINGLE OSD ITEM AUDIT (NO PHOTO HERE — UPLOAD ALL AT END)
       // -----------------------------------------------------------------------
       if (screen.startsWith('osd:')) {
         const idx = Number(screen.split(':')[1] || 0);
@@ -1443,9 +1442,7 @@
                 </button>`;
               }).join('')}
             </div>
-          </div>
-
-          ${renderPhotoUploaderHtml(it.code, `${it.code} ${it.label}`, '請拍攝此項陳列相片，相片會自動印上時間及地址')}`;
+          </div>`;
 
         const refBox = stage.querySelector('#ref-img-zoom');
         if (refBox) refBox.onclick = () => {
@@ -1458,12 +1455,10 @@
           render();
         });
 
-        bindPhotoEvents(stage);
-
         const allDoneNow = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
         const nextBtnCls = allDoneNow ? 'btn-pass' : 'btn-primary';
         const nextBtnTxt = allDoneNow
-          ? (gskuAllDone ? '全部已完成 · 前往提交 →' : '完成 OSD · 返回主選單 ✓')
+          ? '下一步：上載 OSD 相片 →'
           : (isLast ? '返回清單補填未完成項' : '下一項 →');
 
         bIn.innerHTML = `
@@ -1483,20 +1478,54 @@
           }
           const allDoneAfter = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
           if (allDoneAfter) {
-            if (gskuAllDone) {
-              state.draft.screen = 'auditor';
-              toast('OSD 及 GSKU 全部已完成 ✓', 'pass');
-            } else {
-              state.draft.screen = 'sections';
-              toast('OSD 已全部完成！請繼續 GSKU 核查 ✓', 'pass');
-            }
+            state.draft.screen = 'osd-photo';
+            toast('全部 OSD 評分已完成！請上載 Display / Shelf 相片', 'pass');
           } else if (!isLast) {
             state.draft.screen = `osd:${idx + 1}`;
           } else {
             const rem = activeOsds.filter(x => state.draft.answers[x.varId] === undefined || state.draft.answers[x.varId] === '').length;
             state.draft.screen = 'hub';
-            toast(`尚有 ${rem} 項 OSD 未完成，請完成全部項目後再提交`, 'warn');
+            toast(`尚有 ${rem} 項 OSD 未完成，請完成全部項目後再上載相片`, 'warn');
           }
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        return;
+      }
+
+      // -----------------------------------------------------------------------
+      // SCREEN 3B-END: OSD BATCH PHOTO UPLOAD (AFTER ALL OSD QUESTIONS ANSWERED)
+      // -----------------------------------------------------------------------
+      if (screen === 'osd-photo') {
+        back.classList.remove('invisible');
+        back.onclick = () => { state.draft.screen = 'hub'; saveJson(DRAFT_KEY, state.draft); render(); };
+        bar.classList.remove('hidden');
+        hTitle.textContent = '上載 OSD 陳列 / 貨架相片';
+        hSub.textContent = `${store.New_SoldTo} ${store.SoldTo_Name}`;
+        pFill.style.width = '70%';
+        pFill.classList.add('t-pass');
+
+        stage.innerHTML = `
+          <span class="step-kicker t-pass">OSD 評分已完成 (${osdDoneCnt}/${activeOsds.length}) · 相片上載</span>
+          <h1 class="step-title">上載所有 Display / Shelf 相片</h1>
+          <p class="step-desc">請在此一次過拍攝或從相簿多選上載本店舖所有 OSD 陳列及貨架相片。</p>
+          ${renderPhotoUploaderHtml('OSD_Display', 'OSD Display / Shelf 相片', '支援一次多選上載，相片會自動印上拍攝時間及地址')}`;
+
+        bindPhotoEvents(stage);
+
+        bIn.innerHTML = `
+          <button type="button" id="btn-prev" class="btn btn-outline">返回清單</button>
+          <button type="button" id="btn-next" class="btn btn-pass">${bothAllDone ? '全部已完成 · 前往提交 →' : '完成 OSD · 返回主選單 ✓'}</button>`;
+
+        bIn.querySelector('#btn-prev').onclick = () => {
+          state.draft.screen = 'hub';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
+        bIn.querySelector('#btn-next').onclick = () => {
+          state.draft.screen = bothAllDone ? 'auditor' : 'sections';
           saveJson(DRAFT_KEY, state.draft);
           render();
           window.scrollTo(0, 0);
@@ -1529,10 +1558,15 @@
             ${gskuCats.map((cat, cIdx) => {
               const cDone = cat.items.filter(g => !!state.draft.gskuAnswers[g._gkey]).length;
               const cAll = cDone === cat.items.length;
+              const pKey = 'GSKU_' + cat.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+              const cPh = (state.draft.photos[pKey] || []).length;
               return `<button type="button" class="osd-card ${cAll ? 'done-pass' : ''}" data-open-gcat="${cIdx}">
                 <div class="osd-card-head">
                   <span class="pill ${cAll ? 'p-pass' : 'p-purple'}">${cAll ? '✓ 已完成' : '待核查'}</span>
-                  <span class="pill p-muted tabular">${cDone} / ${cat.items.length} 款</span>
+                  <div style="display:flex;gap:5px;">
+                    ${cPh ? `<span class="pill p-blue">📷 ${cPh}</span>` : ''}
+                    <span class="pill p-muted tabular">${cDone} / ${cat.items.length} 款</span>
+                  </div>
                 </div>
                 <div class="osd-card-title">${esc(cat.name)}</div>
                 <div class="osd-card-foot">
@@ -1626,7 +1660,8 @@
                 }).join('')}
               </div>
             </div>`;
-          }).join('')}`;
+          }).join('')}
+          ${renderPhotoUploaderHtml('GSKU_' + cat.name.replace(/[^a-zA-Z0-9_-]/g, '_'), `GSKU · ${cat.name} 貨架相片`, `請拍攝或上載本類別（${cat.name}）的貨架相片`)}`;
 
         stage.querySelectorAll('[data-gsku-img]').forEach(im => im.onclick = () => {
           openSheet('產品參考圖片', `<img src="${esc(im.dataset.gskuImg)}" style="width:100%;border-radius:12px;" /><div style="font-size:13px;font-weight:700;">${esc(im.dataset.gskuTtl)}</div>`);
@@ -1637,6 +1672,8 @@
           saveJson(DRAFT_KEY, state.draft);
           render();
         });
+
+        bindPhotoEvents(stage);
 
         const nextCatBtnCls = gskuAllDone ? 'btn-pass' : 'btn-primary';
         const nextCatBtnTxt = gskuAllDone
@@ -1702,7 +1739,9 @@
           return;
         }
         const sfCnt = (state.draft.photos.storeFront || []).length;
+        const osdPhotoCnt = (state.draft.photos.OSD_Display || []).length;
         const totalPh = countAllPhotos(state.draft.photos);
+        const gskuPhotoCnt = Math.max(0, totalPh - sfCnt - osdPhotoCnt);
 
         stage.innerHTML = `
           <span class="step-kicker t-pass">步驟 4 / 4 · 最後確認</span>
@@ -1712,7 +1751,7 @@
             <div class="store-banner-row"><span class="store-banner-lbl">店舖</span><span class="store-banner-val">${esc(store.New_SoldTo)} ${esc(store.SoldTo_Name)}</span></div>
             <div class="store-banner-row"><span class="store-banner-lbl">OSD 陳列核查</span><span class="store-banner-val tabular">${osdDoneCnt} / ${activeOsds.length} 項 ✓</span></div>
             ${activeGskus.length > 0 ? `<div class="store-banner-row"><span class="store-banner-lbl">GSKU 舖貨核查</span><span class="store-banner-val tabular">${gskuDoneCnt} / ${activeGskus.length} 款 ✓</span></div>` : ''}
-            <div class="store-banner-row"><span class="store-banner-lbl">已上載相片</span><span class="store-banner-val tabular">共 ${totalPh} 張（門口 ${sfCnt} 張 · OSD ${totalPh - sfCnt} 張）</span></div>
+            <div class="store-banner-row"><span class="store-banner-lbl">已上載相片</span><span class="store-banner-val tabular">共 ${totalPh} 張（門口 ${sfCnt} · OSD ${osdPhotoCnt} · GSKU ${gskuPhotoCnt}）</span></div>
           </div>
           <div class="q-card">
             <label class="field-label">核查員編號 (Auditor) *</label>
