@@ -407,7 +407,9 @@
     }
 
     function applyConfig(cfg) {
-      state.stores = Array.isArray(cfg.stores) ? cfg.stores : [];
+      state.stores = (Array.isArray(cfg.stores) ? cfg.stores : []).map((s, idx) =>
+        Object.assign({}, s, { _key: `${s.New_SoldTo}__${idx}` })
+      );
       state.items = Array.isArray(cfg.items) ? cfg.items : [];
       state.options = Array.isArray(cfg.options) ? cfg.options : [];
       state.optionByCode = {};
@@ -442,7 +444,11 @@
     // SURVEY LOGIC (StoreInfo, Active OSDs, VMPArr Options)
     // =========================================================================
     function getStore() {
-      if (!state.draft.storeCode) return null;
+      if (!state.draft.storeKey && !state.draft.storeCode) return null;
+      if (state.draft.storeKey) {
+        const byKey = state.stores.find(s => s._key === state.draft.storeKey);
+        if (byKey) return byKey;
+      }
       return state.stores.find(s => String(s.New_SoldTo) === String(state.draft.storeCode)) || null;
     }
 
@@ -809,6 +815,13 @@
 
       const activeOsds = getActiveOsds(store);
       const answeredCount = activeOsds.filter(it => state.draft.answers[it.varId] !== undefined && state.draft.answers[it.varId] !== '').length;
+      if (answeredCount < activeOsds.length) {
+        toast(`請先完成全部 OSD 核查（尚欠 ${activeOsds.length - answeredCount} 項）`, 'warn');
+        state.draft.screen = 'hub';
+        saveJson(DRAFT_KEY, state.draft);
+        render();
+        return;
+      }
       const payload = {
         visitDate: state.draft.visitDate,
         storeCode: store.New_SoldTo,
@@ -1027,9 +1040,9 @@
             <input type="text" id="inp-search" class="m-input" value="${esc(state.draft.storeQuery)}" placeholder="輸入 Sold To、連鎖名稱、地區、店名或 Rank…" />
             <div class="store-list">
               ${filtered.slice(0, 60).map(s => {
-                const isSel = String(state.draft.storeCode) === String(s.New_SoldTo);
+                const isSel = store ? (store._key === s._key) : false;
                 const osdCnt = getActiveOsds(s).length;
-                return `<button type="button" class="store-card ${isSel ? 'selected' : ''}" data-pick="${esc(s.New_SoldTo)}">
+                return `<button type="button" class="store-card ${isSel ? 'selected' : ''}" data-pick="${esc(s._key)}">
                   <div class="store-top">
                     <span class="store-code tabular">${s.Grouping ? `${esc(s.Grouping)} · ` : ''}${esc(s.New_SoldTo)}</span>
                     <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
@@ -1057,12 +1070,15 @@
           if (ni) { ni.focus(); ni.setSelectionRange(pos, pos); }
         };
         stage.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
-          const code = b.dataset.pick;
-          if (state.draft.storeCode && String(state.draft.storeCode) !== String(code)) {
+          const key = b.dataset.pick;
+          const picked = state.stores.find(s => s._key === key);
+          if (!picked) return;
+          if (state.draft.storeKey && state.draft.storeKey !== key) {
             state.draft.answers = {};
             state.draft.photos = {};
           }
-          state.draft.storeCode = code;
+          state.draft.storeKey = key;
+          state.draft.storeCode = picked.New_SoldTo;
           saveJson(DRAFT_KEY, state.draft);
           render();
         });
@@ -1172,13 +1188,17 @@
           </div>`;
 
         if (activeOsds.length === 0) {
-          bIn.innerHTML = `<button type="button" id="btn-to-aud" class="btn btn-primary">下一步：填寫核查員編號 →</button>`;
+          bIn.innerHTML = `
+            <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
+            <button type="button" id="btn-to-aud" class="btn btn-primary">前往提交 →</button>`;
         } else if (firstTodoIdx >= 0) {
           bIn.innerHTML = `
-            <button type="button" id="btn-to-aud" class="btn btn-outline">提交頁</button>
+            <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
             <button type="button" id="btn-start-next" class="btn btn-primary">${doneCount === 0 ? '開始第 1 項 OSD →' : `繼續第 ${firstTodoIdx + 1} 項 →`}</button>`;
         } else {
-          bIn.innerHTML = `<button type="button" id="btn-to-aud" class="btn btn-pass">全部已完成 · 前往提交 →</button>`;
+          bIn.innerHTML = `
+            <button type="button" id="btn-prev" class="btn btn-outline">上一頁</button>
+            <button type="button" id="btn-to-aud" class="btn btn-pass">全部已完成 · 前往提交 →</button>`;
         }
 
         stage.querySelectorAll('[data-flt]').forEach(b => b.onclick = () => {
@@ -1192,6 +1212,12 @@
           render();
           window.scrollTo(0, 0);
         });
+        bIn.querySelector('#btn-prev').onclick = () => {
+          state.draft.screen = 'storefront';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          window.scrollTo(0, 0);
+        };
         const btnStart = bIn.querySelector('#btn-start-next');
         if (btnStart) btnStart.onclick = () => {
           state.draft.screen = `osd:${firstTodoIdx}`;
@@ -1199,7 +1225,8 @@
           render();
           window.scrollTo(0, 0);
         };
-        bIn.querySelector('#btn-to-aud').onclick = () => {
+        const btnToAud = bIn.querySelector('#btn-to-aud');
+        if (btnToAud) btnToAud.onclick = () => {
           state.draft.screen = 'auditor';
           saveJson(DRAFT_KEY, state.draft);
           render();
@@ -1273,12 +1300,16 @@
 
         bindPhotoEvents(stage);
 
+        const allDoneNow = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
+        const nextBtnCls = allDoneNow ? 'btn-pass' : 'btn-primary';
+        const nextBtnTxt = allDoneNow ? '全部已完成 · 前往提交 →' : (isLast ? '返回清單補填未完成項' : '下一項 →');
+
         bIn.innerHTML = `
-          <button type="button" id="btn-prev" class="btn btn-outline">${idx > 0 ? '上一項' : '清單'}</button>
-          <button type="button" id="btn-next" class="btn ${isLast ? 'btn-pass' : 'btn-primary'}">${isLast ? '完成 OSD · 前往提交 →' : '下一項 →'}</button>`;
+          <button type="button" id="btn-prev" class="btn btn-outline">清單</button>
+          <button type="button" id="btn-next" class="btn ${nextBtnCls}">${nextBtnTxt}</button>`;
 
         bIn.querySelector('#btn-prev').onclick = () => {
-          state.draft.screen = idx > 0 ? `osd:${idx - 1}` : 'hub';
+          state.draft.screen = 'hub';
           saveJson(DRAFT_KEY, state.draft);
           render();
           window.scrollTo(0, 0);
@@ -1288,12 +1319,16 @@
             toast('請先選擇此項 OSD 的核查結果', 'warn');
             return;
           }
-          if (!isLast) {
+          const allDoneAfter = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
+          if (allDoneAfter) {
+            state.draft.screen = 'auditor';
+            toast('全部 OSD 已完成 ✓', 'pass');
+          } else if (!isLast) {
             state.draft.screen = `osd:${idx + 1}`;
           } else {
-            const allDone = activeOsds.every(x => state.draft.answers[x.varId] !== undefined && state.draft.answers[x.varId] !== '');
-            state.draft.screen = allDone ? 'auditor' : 'hub';
-            if (allDone) toast('全部 OSD 已完成 ✓', 'pass');
+            const rem = activeOsds.filter(x => state.draft.answers[x.varId] === undefined || state.draft.answers[x.varId] === '').length;
+            state.draft.screen = 'hub';
+            toast(`尚有 ${rem} 項 OSD 未完成，請完成全部項目後再提交`, 'warn');
           }
           saveJson(DRAFT_KEY, state.draft);
           render();
@@ -1316,6 +1351,12 @@
 
         const answeredCnt = activeOsds.filter(it => state.draft.answers[it.varId] !== undefined && state.draft.answers[it.varId] !== '').length;
         const missingCnt = activeOsds.length - answeredCnt;
+        if (missingCnt > 0) {
+          state.draft.screen = 'hub';
+          saveJson(DRAFT_KEY, state.draft);
+          render();
+          return;
+        }
         const sfCnt = (state.draft.photos.storeFront || []).length;
         const totalPh = countAllPhotos(state.draft.photos);
 
